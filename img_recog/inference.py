@@ -2,6 +2,7 @@ import time
 import cv2
 import socket
 from ultralytics import YOLO
+import traceback
 
 # Camera object that will init later
 camera = None
@@ -20,7 +21,7 @@ FPS_CALC_INTERVAL_SEC = 1
 SCREENSHOT_INTERVAL_SEC = 5
 USE_SOCKET = False
 TAKE_SCREENSHOT = True
-SHOW_INFERENCE_FRAME = False
+SHOW_INFERENCE_FRAME = True
 PRINT_INFERENCE_TERMINAL = True
 INIT_CAMERA_ATTEMPT = 10
 IS_CENTER_TOLERANCE = 0.50
@@ -33,20 +34,17 @@ def at_center(bbox: list):
     y_true = abs(center_y - 0.5) <= IS_CENTER_TOLERANCE
     return x_true and y_true
 
-def main():	
-    # Load model using pure CPU
-    # model = YOLO("model/yolov9t.pt")
-    
-    # Load model using Coral Accelerator
-    model = YOLO("model/yolov9t_coral/yolov9t_full_integer_quant_edgetpu.tflite",
-                  task = "detect")
-       
+def main():
+    # Try Coral Accelerator
+    model = YOLO("model/yolov9t_coral/yolov9t_full_integer_quant_edgetpu.tflite", task="detect")
+    print("\nStatus:\tCoral model loaded.")
+
     print("\nStatus:\tModel Loaded")
     print("\nLooking for: {}".format(valid_objects))
 
     # Init socket server
     if USE_SOCKET:
-        server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM) 
+        server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         server_address = ('localhost', 12345)
         server_socket.bind(server_address)
         server_socket.listen(5)
@@ -58,11 +56,11 @@ def main():
     global camera
     for attempt in range(INIT_CAMERA_ATTEMPT):
         print("Status:\tStarting Camera Attempt {} / {}".format(attempt, INIT_CAMERA_ATTEMPT))
-        
+
         camera = cv2.VideoCapture(0)
         camera.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
         camera.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
-        
+
         try:
             _, frame = camera.read()
             break
@@ -80,14 +78,23 @@ def main():
     annotated_frame = None
     bbox = bboex_format = []
     start_time1 = start_time2 = time.time()
-    
+
+
     while True:
         _, frame = camera.read()
+        if frame is None:
+            continue
         # frame = cv2.resize(frame, (FRAME_WIDTH, FRAME_HEIGHT))
-        results = model(frame, verbose = False, conf = CONFIDENCE_THRESHOLD)
-        
+        try:
+            results = model(frame, verbose = False, conf = CONFIDENCE_THRESHOLD)
+        except Exception as e:
+            print(f"\nWarning:\tCoral model failed to load: {e}\nFalling back to CPU model.")
+            model = YOLO("model/yolov9t.pt")
+            print("\nStatus:\tCPU model loaded.")
+            continue
+
         if cv2.waitKey(1) == ord('q'):
-            break        
+            break
 
         if len(results[0].boxes) == 0:
             class_id = -1
@@ -103,27 +110,27 @@ def main():
             bbox = result.xyxy[0].tolist()
             bboex_format = [int(bbox[0]), int(bbox[2]), int(bbox[2]), int(bbox[3])]
             break
-            
+
         # Show annotated frame with fps
         annotated_frame = results[0].plot()
-        cv2.putText(img         = annotated_frame, 
+        cv2.putText(img         = annotated_frame,
                     text        = "FPS: " + str(fps),
                     org         = (25, 25),
                     fontFace    = cv2.FONT_HERSHEY_SIMPLEX,
                     fontScale   = 0.5,
                     thickness   = 1,
                     color       = (255, 0, 0))
-		
+
         if SHOW_INFERENCE_FRAME:
             cv2.imshow("Inference result", annotated_frame)
-        
+
         # Ignore objects not interested
         if class_id in valid_objects:
             # Only print to console when objects in frame changes
             if class_label != label_prev and PRINT_INFERENCE_TERMINAL:
                 print("\nName: {}".format(class_label))
                 print("Conf: {}%".format(confidence))
-                
+
             # Save newly detected object screenshot
             if annotated_frame is not None and TAKE_SCREENSHOT:
                 cv2.imwrite("screenshot/{}.png".format(int(current_time)), annotated_frame)
@@ -137,13 +144,13 @@ def main():
                         server_socket.close()
                         client_socket.close()
 
-                # If item aligned for drop, add comment text and save screenshot                            
+                # If item aligned for drop, add comment text and save screenshot
                 if annotated_frame is not None and TAKE_SCREENSHOT:
                     cv2.imwrite("screenshot/{}-drop.png".format(int(current_time)), annotated_frame)
 
                 print("\nItem Dropped")
                 # break
-            
+
         label_prev = class_label
 
         # Calculate fps
@@ -152,7 +159,7 @@ def main():
             fps = loop_counter
             start_time1 = current_time
             loop_counter = 0
-        
+
         # Save screenshot
         if(current_time - start_time2) > SCREENSHOT_INTERVAL_SEC and TAKE_SCREENSHOT:
             start_time2 = current_time
@@ -169,3 +176,8 @@ if __name__ == "__main__":
         camera.release()
         cv2.destroyAllWindows()
         print("\nStatus:\tCamera Off")
+    # except Exception as e:
+    #     print(f"\nError:\t{e}")
+    #     traceback.print_exc()
+
+# pip list --outdated --format=freeze | grep -v '^\-e' | cut -d = -f 1 | xargs -n1 pip install -U
